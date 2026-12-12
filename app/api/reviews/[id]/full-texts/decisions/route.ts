@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import { fullTextActiveSql } from '@/lib/screening-inclusion';
 import { requireApiUser } from '@/lib/current-user';
 import { FULL_TEXT_PROMPT_VERSION } from '@/lib/llm-providers';
 
@@ -22,7 +23,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     LEFT JOIN full_text_assessments ga ON ga.review_id = f.review_id AND ga.reference_id = f.reference_id AND ga.provider = 'gemini' AND ga.prompt_version = ?
     LEFT JOIN full_text_assessments oa ON oa.review_id = f.review_id AND oa.reference_id = f.reference_id AND oa.provider = 'openai' AND oa.prompt_version = ?
     LEFT JOIN full_text_assessments za ON za.review_id = f.review_id AND za.reference_id = f.reference_id AND za.provider = 'zeous' AND za.prompt_version = ?
-    WHERE f.review_id = ? AND f.owner_id = ? AND f.status = 'uploaded'`)
+    WHERE f.review_id = ? AND f.owner_id = ? AND f.status = 'uploaded'
+    AND ${fullTextActiveSql('f.review_id', 'f.reference_id')}`)
     .bind(FULL_TEXT_PROMPT_VERSION, FULL_TEXT_PROMPT_VERSION, FULL_TEXT_PROMPT_VERSION,
       id, user.userId).all<{
       referenceId: string; researcherDecision: string | null;

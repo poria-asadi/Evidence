@@ -51,6 +51,14 @@
   html:has(.landing-page) { scroll-behavior: smooth; }
   body { @apply bg-background text-foreground; font-size: 16px; background-image: radial-gradient(circle at 80% 0%, oklch(.9 .08 290 / .38), transparent 28rem), radial-gradient(circle at 55% 55%, oklch(.93 .06 190 / .22), transparent 34rem); background-attachment: fixed; }
   input, textarea, button { font: inherit; }
+  /* Tailwind v4 dropped the pointer cursor on buttons; restore it on everything clickable.
+     Explicit cursor-* utilities still win because utilities outrank the base layer. */
+  button, [role='button'], [role='tab'], [role='menuitem'], [role='option'], [role='checkbox'], [role='switch'],
+  [role='radio'], summary, select, label[for], input[type='checkbox'], input[type='radio'], input[type='file'],
+  input[type='submit'], input[type='button'], input[type='reset'], input[type='range'], input[type='color'],
+  input[type='date'], input[type='time'], input[type='datetime-local'], input[type='month'] { cursor: pointer; }
+  input[type='file']::file-selector-button { cursor: pointer; }
+  :disabled, [aria-disabled='true'], [data-disabled] { cursor: not-allowed; }
 }
 
 @media (prefers-reduced-motion: reduce) {

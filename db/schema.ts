@@ -200,6 +200,8 @@ export const references = sqliteTable(
     journal: text('journal'),
     doi: text('doi'),
     pmid: text('pmid'),
+    // Database this record came from; a single file can mix several.
+    sourceDatabase: text('source_database'),
     fullTextLookupStatus: text('full_text_lookup_status'),
     fullTextLookupAt: integer('full_text_lookup_at'),
     rawSource: text('raw_source').notNull(),
@@ -228,6 +230,12 @@ export const duplicatePairs = sqliteTable(
     matchType: text('match_type').notNull(),
     confidence: integer('confidence').notNull(),
     status: text('status').notNull().default('suggested'),
+    // JSON array of human-readable reasons behind the confidence score.
+    reasons: text('reasons'),
+    // 'auto' when the system removed the record, 'researcher' after a manual
+    // decision (including restoring an automatically removed record).
+    resolvedBy: text('resolved_by'),
+    updatedAt: integer('updated_at'),
     createdAt: integer('created_at').notNull(),
   },
   (table) => [

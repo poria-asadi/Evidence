@@ -147,7 +147,7 @@ const STAGES = ['Protocol', 'Import', 'Screening', 'Full text', 'Extraction'];
 const VOTES = [
   { name: 'Miss Marple', decision: 'Included' },
   { name: 'Poirot', decision: 'Excluded' },
-  { name: 'Zeous', decision: 'Unclear' },
+  { name: 'Murdoch', decision: 'Unclear' },
 ];
 
 function HeroMockup() {
@@ -548,7 +548,7 @@ function FinalCta() {
           >
             Start free demo <ArrowRight className="size-4" />
           </a>
-          <p className="mt-4 text-sm text-white/60">Verify your email to begin your demo</p>
+          <p className="mt-4 text-sm text-white/60">Create a free account to begin your demo</p>
         </div>
       </div>
     </section>

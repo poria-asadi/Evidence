@@ -96,9 +96,19 @@ export function safeReturnPath(value: unknown): string {
   }
 }
 
+// Behind the TLS-terminating reverse proxy (Caddy) the worker receives plain
+// http requests, so trust the proxy's X-Forwarded-Proto for the public scheme.
+// The worker only listens on 127.0.0.1, so this header can only come from Caddy.
+function publicUrl(request: Request): URL {
+  const url = new URL(request.url);
+  const proto = request.headers.get('x-forwarded-proto')?.split(',')[0].trim().toLowerCase();
+  if (proto === 'https' || proto === 'http') url.protocol = `${proto}:`;
+  return url;
+}
+
 export function isSameOriginPost(request: Request): boolean {
   const origin = request.headers.get('origin');
-  return Boolean(origin && origin === new URL(request.url).origin);
+  return Boolean(origin && origin === publicUrl(request).origin);
 }
 
 export async function readAuthInput(request: Request): Promise<Record<string, unknown> | null> {
@@ -136,6 +146,6 @@ export function clearSessionCookie(request: Request): string {
 }
 
 function cookieHeader(token: string, request: Request, maxAge?: number): string {
-  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
+  const secure = publicUrl(request).protocol === 'https:' ? '; Secure' : '';
   return `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Strict${maxAge === undefined ? '' : `; Max-Age=${maxAge}`}${secure}`;
 }

@@ -9,7 +9,7 @@ const columns = [
   ['doi', 'DOI'],
   ['gemini_decision', 'Miss Marple decision'],
   ['openai_decision', 'Poirot decision'],
-  ['zeous_decision', 'Zeous decision'],
+  ['zeous_decision', 'Murdoch decision'],
   ['reasoning', 'Screening reasoning'],
 ] as const;
 

@@ -12,3 +12,6 @@ VERIFICATION_EMAIL_FROM=
 AUTH_CODE_SECRET=
 # Optional comparison source. Keep the key server-side.
 NETARZ_FX_API_KEY=
+
+# Comma-separated usernames allowed to open /admin.
+ADMIN_USERNAMES=

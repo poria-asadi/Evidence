@@ -84,7 +84,7 @@ function combinedReasoning(record: Record<string, string | number | null>) {
   const items = [
     ['Miss Marple', record.gemini_reason],
     ['Poirot', record.openai_reason],
-    ['Zeous', record.zeous_reason],
+    ['Murdoch', record.zeous_reason],
   ]
     .filter(([, reason]) => typeof reason === 'string' && reason)
     .map(([label, reason]) => `${label}: ${reason}`);

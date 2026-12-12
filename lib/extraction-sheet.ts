@@ -91,7 +91,7 @@ function addConflictStyle(files: Record<string, Uint8Array>) {
   if (!fills || !cellXfs) return null;
   const fillIndex = [...fills[1].matchAll(/<fill\b/g)].length;
   const styleIndex = [...cellXfs[1].matchAll(/<xf\b/g)].length;
-  const orange = '<fill><patternFill patternType="solid"><fgColor rgb="FFFFD7A8"/><bgColor indexed="64"/></patternFill></fill>';
+  const orange = '<fill><patternFill patternType="solid"><fgColor rgb="FFFFA54C"/><bgColor indexed="64"/></patternFill></fill>';
   xml = xml.replace(fills[0], fills[0].replace(/count="\d+"/, `count="${fillIndex + 1}"`).replace('</fills>', `${orange}</fills>`));
   const xf = `<xf numFmtId="0" fontId="0" fillId="${fillIndex}" borderId="0" xfId="0" applyFill="1"/>`;
   xml = xml.replace(cellXfs[0], cellXfs[0].replace(/count="\d+"/, `count="${styleIndex + 1}"`).replace('</cellXfs>', `${xf}</cellXfs>`));

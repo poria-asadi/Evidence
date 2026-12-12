@@ -127,6 +127,20 @@
       "when": 1794838004322,
       "tag": "0017_password_reset_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797078869245,
+      "tag": "0018_duplicate_evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1797085544157,
+      "tag": "0019_reference_source",
+      "breakpoints": true
     }
   ]
 }

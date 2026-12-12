@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import { fullTextActiveSql } from '@/lib/screening-inclusion';
 import { requireApiUser } from '@/lib/current-user';
 
 export async function PATCH(
@@ -21,12 +22,13 @@ export async function PATCH(
   const article =
     await env.DB.prepare(`SELECT f.reference_id FROM full_text_files f
     JOIN reviews v ON v.id = f.review_id
-    WHERE f.review_id = ? AND f.reference_id = ? AND f.owner_id = ? AND v.owner_id = ? AND f.status = 'uploaded'`)
+    WHERE f.review_id = ? AND f.reference_id = ? AND f.owner_id = ? AND v.owner_id = ? AND f.status = 'uploaded'
+    AND ${fullTextActiveSql('f.review_id', 'f.reference_id')}`)
       .bind(reviewId, referenceId, user.userId, user.userId)
       .first();
   if (!article)
     return Response.json(
-      { error: 'Full-text article not found.' },
+      { error: 'Full-text article not found, or no longer included at title/abstract screening.' },
       { status: 404 },
     );
 

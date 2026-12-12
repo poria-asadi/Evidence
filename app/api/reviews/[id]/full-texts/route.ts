@@ -147,9 +147,9 @@ export async function POST(
       env.DB.prepare(
         'DELETE FROM full_text_assessments WHERE review_id = ? AND reference_id = ?',
       ).bind(reviewId, referenceId),
-      env.DB.prepare(
-        'DELETE FROM full_text_decisions WHERE review_id = ? AND reference_id = ?',
-      ).bind(reviewId, referenceId),
+      // AI votes and extracted values came from the old file, so they go. The
+      // researcher's full-text decision is theirs and is kept; they can
+      // change it after reading the new PDF.
       env.DB.prepare(
         'DELETE FROM extraction_records WHERE review_id = ? AND reference_id = ?',
       ).bind(reviewId, referenceId),
@@ -190,6 +190,11 @@ export async function POST(
     }
   }
 
+  const keptDecision = await env.DB.prepare(
+    'SELECT decision FROM full_text_decisions WHERE review_id = ? AND reference_id = ?',
+  )
+    .bind(reviewId, referenceId)
+    .first<{ decision: string }>();
   return Response.json(
     {
       referenceId,
@@ -197,6 +202,7 @@ export async function POST(
       size: file.size,
       status: 'uploaded',
       createdAt: now,
+      keptDecision: keptDecision?.decision ?? null,
     },
     { status: 201 },
   );

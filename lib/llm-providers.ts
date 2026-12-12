@@ -22,7 +22,7 @@ export const PRIMARY_PROVIDER_IDS: PrimaryProviderId[] = [
   'zeous',
 ];
 // The individual assessment contract is unchanged, so prior Miss Marple and
-// Poirot decisions can be reused while Zeous supplies only the missing vote.
+// Poirot decisions can be reused while Murdoch supplies only the missing vote.
 export const PROMPT_VERSION = 'title_abstract_v4_decision_only';
 export const ADJUDICATOR_PROMPT_VERSION =
   'title_abstract_conflict_claude_sonnet_5_v4_binary';
@@ -94,7 +94,7 @@ export function getProviderReadiness() {
     },
     {
       id: 'zeous',
-      label: 'Zeous',
+      label: 'Murdoch',
       configured: keyReady,
       optional: false,
     },
@@ -124,7 +124,7 @@ export function getFullTextProviderReadiness() {
     },
     {
       id: 'zeous',
-      label: 'Zeous',
+      label: 'Murdoch',
       configured: keyReady,
       optional: false,
     },

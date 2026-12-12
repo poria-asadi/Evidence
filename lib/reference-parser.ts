@@ -1,3 +1,11 @@
+import {
+  countSources,
+  detectRecordSource,
+  fileSource,
+  UNKNOWN_SOURCE,
+  type SourceCount,
+} from './record-source.ts';
+
 export type CanonicalReference = {
   title: string | null;
   abstract: string | null;
@@ -10,7 +18,9 @@ export type CanonicalReference = {
 };
 
 export type ImportDiagnostics = {
-  sourceDatabase: 'PubMed' | 'Scopus' | 'Web of Science' | 'Embase' | 'Unknown';
+  /** The file's only source, or "Mixed" when records come from several. */
+  sourceDatabase: string;
+  sources: SourceCount[];
   coverage: {
     title: number;
     abstract: number;
@@ -43,24 +53,14 @@ export function parseReferenceFile(
 
 export function diagnoseReferenceFile(
   name: string,
-  text: string,
   records: CanonicalReference[],
 ): ImportDiagnostics {
-  const sample = normalizeText(text).slice(0, 12000).toLowerCase();
-  const lowerName = name.toLowerCase();
-  const sourceDatabase = /pubmed|pmid\s*-|dp\s{0,2}-\s*nlm/.test(
-    `${lowerName}\n${sample}`,
-  )
-    ? 'PubMed'
-    : /scopus|eid,|source title/.test(`${lowerName}\n${sample}`)
-      ? 'Scopus'
-      : /web of science|wos|ut\s{0,2}-\s*wos:/.test(`${lowerName}\n${sample}`)
-        ? 'Web of Science'
-        : /embase|embase accession|an\s{0,2}-\s*\d{8,}/.test(
-              `${lowerName}\n${sample}`,
-            )
-          ? 'Embase'
-          : 'Unknown';
+  const sources = countSources(
+    records.map((record) => detectRecordSource(record.rawSource, name)),
+  );
+  const sourceDatabase = fileSource(sources);
+  const unidentified =
+    sources.find((item) => item.source === UNKNOWN_SOURCE)?.count ?? 0;
   const percent = (count: number) =>
     records.length ? Math.round((count / records.length) * 100) : 0;
   const coverage = {
@@ -85,11 +85,11 @@ export function diagnoseReferenceFile(
     warnings.push(
       'Many records lack DOI or PMID identifiers, so title-based duplicate checks are important.',
     );
-  if (sourceDatabase === 'Unknown')
+  if (unidentified)
     warnings.push(
-      'The source database was not identified automatically. Verify the mapped fields before screening.',
+      `The source database could not be identified for ${unidentified} of ${records.length} records.`,
     );
-  return { sourceDatabase, coverage, warnings };
+  return { sourceDatabase, sources, coverage, warnings };
 }
 
 function normalizeText(text: string) {
@@ -122,7 +122,7 @@ function parseCsv(text: string): CanonicalReference[] {
       year: yearOf(cell(row, columns.year)),
       journal: cell(row, columns.journal),
       doi: normalizeDoi(cell(row, columns.doi)),
-      pmid: digits(cell(row, columns.pmid)),
+      pmid: pmidOf(cell(row, columns.pmid)),
       rawSource: JSON.stringify(
         Object.fromEntries(
           headers.map((header, index) => [
@@ -188,9 +188,9 @@ function parseRis(text: string): CanonicalReference[] {
               ` ${line.trim()}`;
         }
       }
-      const doi = normalizeDoi(
-        first(values, 'DO') ?? findDoi(first(values, 'UR')),
-      );
+      const doi =
+        normalizeDoi(first(values, 'DO')) ??
+        normalizeDoi(values.get('UR')?.find((url) => findDoi(url)));
       return {
         title: first(values, 'TI') ?? first(values, 'T1'),
         abstract: first(values, 'AB') ?? first(values, 'N2'),
@@ -199,7 +199,7 @@ function parseRis(text: string): CanonicalReference[] {
         journal:
           first(values, 'JO') ?? first(values, 'JF') ?? first(values, 'T2'),
         doi,
-        pmid: digits(first(values, 'AN')),
+        pmid: risPmid(values),
         rawSource: block,
       };
     })
@@ -238,7 +238,7 @@ function parseNbib(text: string): CanonicalReference[] {
           aids.find((value) => /\[doi\]/i.test(value)) ??
             aids.find((value) => /10\.\d{4,9}\//.test(value)),
         ),
-        pmid: digits(first(values, 'PMID')),
+        pmid: pmidOf(first(values, 'PMID')),
         rawSource: block,
       };
     })
@@ -255,20 +255,94 @@ function join(map: Map<string, string[]>, key: string) {
 function yearOf(value: string | null | undefined) {
   return value?.match(/\b(19|20)\d{2}\b/)?.[0] ?? null;
 }
-function digits(value: string | null | undefined) {
-  return value?.match(/\d{5,10}/)?.[0] ?? null;
+/**
+ * A PubMed ID is a bare integer of up to nine digits, and it must be the whole
+ * field. The previous substring match read truncated Scopus EIDs
+ * ("2-s2.0-85123456789") and Web of Science accession numbers
+ * ("WOS:000845123400001") as PMIDs, so unrelated articles from the same
+ * journal issue were reported as 100% duplicates.
+ */
+export function pmidOf(value: string | null | undefined) {
+  const match = value?.trim().match(/^(?:pmid:?\s*)?0*([1-9]\d{0,8})$/i);
+  return match?.[1] ?? null;
+}
+/**
+ * RIS has no PMID tag. AN is the source database's accession number, which
+ * is a PMID only in PubMed/MEDLINE exports.
+ */
+function risPmid(values: Map<string, string[]>) {
+  const database = [first(values, 'DB'), first(values, 'DP')]
+    .filter(Boolean)
+    .join(' ');
+  const pmid = pmidOf(first(values, 'AN')?.replace(/^MEDLINE:/i, ''));
+  // EndNote writes "DP  - NLM" for records it downloaded from PubMed.
+  if (database) return /medline|pubmed|\bnlm\b/i.test(database) ? pmid : null;
+  // Without a database tag accept only the classic PMID length; Embase and
+  // PsycINFO accession numbers are longer or contain letters.
+  return pmid && pmid.length <= 8 ? pmid : null;
 }
 function findDoi(value: string | null | undefined) {
-  return value?.match(/10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i)?.[0] ?? null;
-}
-function normalizeDoi(value: string | null | undefined) {
   if (!value) return null;
-  const found = findDoi(value.replace(/\[doi\]/gi, '')) ?? value;
-  return (
-    found
-      .replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')
-      .replace(/^doi:\s*/i, '')
-      .trim()
-      .toLowerCase() || null
-  );
+  let text = value;
+  try {
+    text = decodeURIComponent(value);
+  } catch {
+    // Keep undecodable text as-is.
+  }
+  // DOIs may contain almost any printable character (older SICI DOIs use
+  // < > ; ( )), so read up to whitespace. The previous narrow character class
+  // cut those DOIs down to a prefix shared by a whole journal issue.
+  const found = text.match(/10\.\d{4,9}\/\S+/)?.[0];
+  if (!found) return null;
+  let doi = found
+    .replace(/[?#&].*$/, '')
+    .replace(/\/(full|abstract|pdf|epdf|html|fulltext)$/i, '')
+    .replace(/[.,;:'"\]]+$/, '');
+  // Drop a trailing ")" only when it is unbalanced, e.g. "(doi:10.x/y)".
+  while (
+    doi.endsWith(')') &&
+    (doi.match(/\(/g)?.length ?? 0) < (doi.match(/\)/g)?.length ?? 0)
+  )
+    doi = doi.slice(0, -1);
+  return doi;
+}
+/**
+ * Returns a lowercase DOI, or null when the field holds no DOI. The previous
+ * version kept placeholder text such as "N/A" or "-" as the DOI, which made
+ * every record with the same placeholder a 100% duplicate of the others.
+ */
+export function normalizeDoi(value: string | null | undefined) {
+  if (!value) return null;
+  const found = findDoi(value.replace(/\[doi\]/gi, ' '));
+  return found ? found.toLowerCase() : null;
+}
+
+/**
+ * Re-reads DOI and PMID from a stored raw record with the current rules, so
+ * references imported before these fixes can be corrected on re-check.
+ */
+export function reparseIdentifiers(
+  rawSource: string,
+): { doi: string | null; pmid: string | null } | null {
+  const text = normalizeText(rawSource).trim();
+  if (text.startsWith('{')) {
+    try {
+      const row = JSON.parse(text) as Record<string, string>;
+      const pick = (...keys: string[]) => {
+        for (const key of keys) if (row[key]?.trim()) return row[key].trim();
+        return null;
+      };
+      return {
+        doi: normalizeDoi(pick('doi', 'digital object identifier')),
+        pmid: pmidOf(pick('pmid', 'pubmed id', 'pubmedid')),
+      };
+    } catch {
+      return null;
+    }
+  }
+  const records = /^PMID\s*-\s*/m.test(text)
+    ? parseNbib(text)
+    : parseRis(`${text}\nER  - `);
+  const record = records[0];
+  return record ? { doi: record.doi, pmid: record.pmid } : null;
 }

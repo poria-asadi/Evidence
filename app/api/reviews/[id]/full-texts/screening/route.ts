@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import { fullTextActiveSql } from '@/lib/screening-inclusion';
 import { hasActiveAccess, requireApiUser } from '@/lib/current-user';
 import {
   FULL_TEXT_ADJUDICATOR_PROMPT_VERSION,
@@ -41,6 +42,7 @@ export async function GET(
     LEFT JOIN full_text_assessments za ON za.review_id = f.review_id AND za.reference_id = f.reference_id AND za.provider = 'zeous' AND za.prompt_version = ?
     LEFT JOIN full_text_assessments ja ON ja.review_id = f.review_id AND ja.reference_id = f.reference_id AND ja.provider = 'adjudicator' AND ja.prompt_version = ?
     WHERE f.review_id = ? AND f.owner_id = ? AND f.status = 'uploaded'
+    AND ${fullTextActiveSql('f.review_id', 'f.reference_id')}
     ORDER BY f.created_at ASC`)
     .bind(
       FULL_TEXT_PROMPT_VERSION,
@@ -52,8 +54,17 @@ export async function GET(
     )
     .all();
 
+  // PDFs whose article was later excluded at title/abstract (or removed as a
+  // duplicate) are kept but left out; the researcher is told how many.
+  const withdrawn = await env.DB.prepare(`SELECT COUNT(*) AS count FROM full_text_files f
+    WHERE f.review_id = ? AND f.owner_id = ? AND f.status = 'uploaded'
+    AND NOT ${fullTextActiveSql('f.review_id', 'f.reference_id')}`)
+    .bind(id, user.userId)
+    .first<{ count: number }>();
+
   return Response.json({
     items: items.results,
+    withdrawnCount: withdrawn?.count ?? 0,
     providers: getFullTextProviderReadiness(),
   });
 }

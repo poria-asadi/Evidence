@@ -22,6 +22,7 @@
     "test:run-estimates": "node --experimental-strip-types scripts/verify-run-estimates.mts",
     "test:password-reset": "node --experimental-strip-types scripts/verify-password-reset.mts",
     "test:fx-rates": "node --experimental-strip-types scripts/verify-fx-rates.mts",
+    "test:deduplication": "node --experimental-strip-types scripts/verify-deduplication.mts",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {

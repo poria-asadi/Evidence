@@ -1,13 +1,18 @@
 import { env } from 'cloudflare:workers';
 import { requireApiUser } from '@/lib/current-user';
+import { planDuplicates, type DedupRecord } from '@/lib/deduplication';
 import {
-  createDuplicateMatcher,
-  type MatchCandidate,
-} from '@/lib/deduplication';
+  insertPlannedPair,
+  loadLibrary,
+  loadLockedReferenceIds,
+  loadPairState,
+  realignPairs,
+} from '@/lib/duplicate-store';
 import {
   diagnoseReferenceFile,
   parseReferenceFile,
 } from '@/lib/reference-parser';
+import { detectRecordSource } from '@/lib/record-source';
 
 const MAX_BYTES = 30 * 1024 * 1024;
 const ACCEPTED = ['.ris', '.nbib', '.csv', '.txt'];
@@ -57,7 +62,7 @@ export async function POST(
   const text = await file.text();
   try {
     records = parseReferenceFile(file.name, text);
-    diagnostics = diagnoseReferenceFile(file.name, text, records);
+    diagnostics = diagnoseReferenceFile(file.name, records);
   } catch (error) {
     return Response.json(
       {
@@ -70,13 +75,11 @@ export async function POST(
     );
   }
 
-  const prior = await env.DB.prepare(
-    'SELECT id, doi, pmid, title, authors, year FROM `references` WHERE review_id = ?',
-  )
-    .bind(reviewId)
-    .all<MatchCandidate>();
-  const candidates = [...prior.results];
-  const duplicateMatcher = createDuplicateMatcher(candidates);
+  const [library, pairState, locked] = await Promise.all([
+    loadLibrary(reviewId),
+    loadPairState(reviewId),
+    loadLockedReferenceIds(reviewId),
+  ]);
   const uploadId = crypto.randomUUID();
   const now = Date.now();
   const r2Key = `${safePathPart(user.userId)}/${reviewId}/${uploadId}/${safeName(file.name)}`;
@@ -118,17 +121,25 @@ export async function POST(
   }
 
   const inserts: D1PreparedStatement[] = [];
-  const duplicates: Array<{
-    title: string | null;
-    matchType: string;
-    confidence: number;
-    status: 'confirmed_duplicate' | 'suggested';
-  }> = [];
+  const incoming: DedupRecord[] = [];
+  const titles = new Map<string, string | null>();
   for (const record of records) {
     const referenceId = crypto.randomUUID();
+    incoming.push({
+      id: referenceId,
+      title: record.title,
+      authors: record.authors,
+      year: record.year,
+      journal: record.journal,
+      doi: record.doi,
+      pmid: record.pmid,
+      hasAbstract: Boolean(record.abstract?.trim()),
+      abstract: record.abstract,
+    });
+    titles.set(referenceId, record.title);
     inserts.push(
-      env.DB.prepare(`INSERT INTO \`references\` (id, review_id, upload_id, title, abstract, authors, year, journal, doi, pmid, raw_source, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+      env.DB.prepare(`INSERT INTO \`references\` (id, review_id, upload_id, title, abstract, authors, year, journal, doi, pmid, raw_source, source_database, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
         referenceId,
         reviewId,
         uploadId,
@@ -140,47 +151,31 @@ export async function POST(
         record.doi,
         record.pmid,
         record.rawSource,
+        detectRecordSource(record.rawSource, file.name),
         now,
       ),
     );
-    const match = duplicateMatcher.find(record);
-    if (match) {
-      const status =
-        match.confidence > 90 ? 'confirmed_duplicate' : 'suggested';
-      duplicates.push({
-        title: record.title,
-        matchType: match.matchType,
-        confidence: match.confidence,
-        status,
-      });
-      inserts.push(
-        env.DB.prepare(`INSERT INTO duplicate_pairs (id, review_id, left_reference_id, right_reference_id, match_type, confidence, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(
-          crypto.randomUUID(),
-          reviewId,
-          match.id,
-          referenceId,
-          match.matchType,
-          match.confidence,
-          status,
-          now,
-        ),
-      );
-    }
-    const candidate = {
-      id: referenceId,
-      title: record.title,
-      authors: record.authors,
-      year: record.year,
-      doi: record.doi,
-      pmid: record.pmid,
-    };
-    candidates.push(candidate);
-    duplicateMatcher.add(candidate);
   }
+  // References are inserted before pairs so every pair's foreign keys exist.
+  for (const item of library) titles.set(item.id, item.title);
+  const planned = planDuplicates({
+    library,
+    incoming,
+    locked,
+    ...pairState,
+  });
+  for (const pair of planned) inserts.push(insertPlannedPair(reviewId, pair, now));
+  const duplicates = planned.map((pair) => ({
+    title: titles.get(pair.removeId) ?? null,
+    matchType: pair.matchType,
+    confidence: pair.confidence,
+    status: pair.status,
+    reasons: pair.reasons,
+  }));
   try {
     for (let i = 0; i < inserts.length; i += 80)
       await env.DB.batch(inserts.slice(i, i + 80));
+    await realignPairs(reviewId);
     await env.DB.prepare(
       "UPDATE reviews SET stage = 'import', updated_at = ? WHERE id = ? AND owner_id = ?",
     )

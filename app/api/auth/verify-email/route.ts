@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { createSession, isSameOriginPost, normalizeEmail, readAuthInput } from '@/lib/auth';
 import { codeDigest, sameDigest } from '@/lib/verification-email';
+import { createAccount } from '@/lib/accounts';
 
 type Pending = {
   username: string; firstName: string; lastName: string; fieldOfStudy: string;
@@ -37,27 +38,9 @@ export async function POST(request: Request) {
   if (!consumed.meta.changes)
     return Response.json({ error: 'The code was already used or replaced. Please request a new code.' }, { status: 409 });
 
-  const userId = crypto.randomUUID();
-  try {
-    await env.DB.batch([
-      env.DB.prepare(`INSERT INTO users (id, email, display_name, first_name, last_name,
-        field_of_study, education_level, email_verified_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(userId, email, `${pending.firstName} ${pending.lastName}`, pending.firstName,
-          pending.lastName, pending.fieldOfStudy, pending.educationLevel, now, now),
-      env.DB.prepare(`INSERT INTO account_credentials
-        (user_id, username, password_hash, password_salt, password_iterations, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)`)
-        .bind(userId, pending.username, pending.passwordHash, pending.passwordSalt,
-          pending.passwordIterations, now),
-      env.DB.prepare(`INSERT INTO subscriptions (user_id, plan, status, updated_at)
-        VALUES (?, 'demo', 'demo', ?)`)
-        .bind(userId, now),
-      env.DB.prepare('INSERT INTO account_wallets (user_id, balance_irt, updated_at) VALUES (?, 0, ?)')
-        .bind(userId, now),
-    ]);
-  } catch {
+  const userId = await createAccount({ email, ...pending }, now);
+  if (!userId)
     return Response.json({ error: 'This email or username is already registered. Please sign in.' }, { status: 409 });
-  }
   const cookie = await createSession(userId, request);
   return Response.json({ ok: true }, { status: 201,
     headers: { 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   BookOpenCheck,
   Check,
@@ -28,6 +29,8 @@ import {
   Menu,
   MinusCircle,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   ShieldCheck,
@@ -54,9 +57,11 @@ import DemoQuotaNotice, { notifyDemoUsageChanged } from '@/components/demo-quota
 import CompletionFeedback from '@/components/completion-feedback';
 import ErrorFeedback from '@/components/error-feedback';
 import RunEstimate from '@/components/run-estimate';
+import ScreeningRisExport from '@/components/screening-ris-export';
 import WorkspaceStepHelp, { StepHelpButton } from '@/components/workspace-step-help';
 import type { RunBenchmark, RunBenchmarks } from '@/lib/run-estimates';
 import ExtractionStep from './extraction-step';
+import RecordLibrary, { sourceLabel } from './record-library';
 
 type Draft = {
   title: string;
@@ -74,6 +79,7 @@ type Review = Draft & {
   updatedAt: number;
   referenceCount: number;
 };
+type SourceCount = { source: string; count: number };
 type ImportResult = {
   fileName: string;
   recordCount: number;
@@ -88,6 +94,7 @@ type ImportResult = {
   }[];
   diagnostics: {
     sourceDatabase: string;
+    sources: SourceCount[];
     coverage: {
       title: number;
       abstract: number;
@@ -109,16 +116,25 @@ type UploadHistory = {
   id: string;
   fileName: string;
   sourceDatabase: string;
+  sources: SourceCount[];
   size: number;
   recordCount: number;
   status: string;
   createdAt: number;
 };
+type DuplicateDecision = 'confirmed_duplicate' | 'keep_other' | 'keep_both';
+type DuplicateFilter = 'all' | 'review' | 'auto' | 'decided';
 type DuplicatePair = {
   id: string;
   matchType: string;
   confidence: number;
   status: string;
+  reasons: string[];
+  resolvedBy: 'auto' | 'researcher' | null;
+  leftJournal: string | null;
+  rightJournal: string | null;
+  leftHasAbstract: boolean;
+  rightHasAbstract: boolean;
   leftTitle: string | null;
   leftAuthors: string | null;
   leftYear: string | null;
@@ -422,6 +438,8 @@ export default function WorkspaceClient({
   });
   const [duplicatePage, setDuplicatePage] = useState(1);
   const [duplicateTotalPages, setDuplicateTotalPages] = useState(1);
+  const [duplicateFilter, setDuplicateFilter] = useState<DuplicateFilter>('all');
+  const [recheckingDuplicates, setRecheckingDuplicates] = useState(false);
   const [importView, setImportView] = useState<
     'upload' | 'duplicates' | 'history'
   >('upload');
@@ -470,6 +488,7 @@ export default function WorkspaceClient({
   const [fullTextScreeningItems, setFullTextScreeningItems] = useState<
     FullTextScreeningItem[]
   >([]);
+  const [fullTextWithdrawnCount, setFullTextWithdrawnCount] = useState(0);
   const [fullTextProviders, setFullTextProviders] = useState<ProviderStatus[]>(
     [],
   );
@@ -848,26 +867,17 @@ export default function WorkspaceClient({
     }
   }
 
-  async function loadImportWorkspace(reviewId: string, page = duplicatePage) {
+  async function loadImportWorkspace(
+    reviewId: string,
+    page = duplicatePage,
+    filter: DuplicateFilter = duplicateFilter,
+  ) {
     setDetailsLoading(true);
     try {
-      const resolveResponse = await fetch(
-        `/api/reviews/${reviewId}/duplicates`,
-        {
-          method: 'POST',
-        },
-      );
-      if (!resolveResponse.ok) {
-        const resolveData = (await resolveResponse.json()) as {
-          error?: string;
-        };
-        throw new Error(
-          resolveData.error || 'Automatic duplicate resolution failed.',
-        );
-      }
+      // Duplicates are decided at import time; nothing is auto-resolved here.
       const [historyResponse, duplicatesResponse] = await Promise.all([
         fetch(`/api/reviews/${reviewId}/imports/history`),
-        fetch(`/api/reviews/${reviewId}/duplicates?page=${page}`),
+        fetch(`/api/reviews/${reviewId}/duplicates?page=${page}&filter=${filter}`),
       ]);
       const historyData = (await historyResponse.json()) as {
         error?: string;
@@ -920,19 +930,20 @@ export default function WorkspaceClient({
 
   async function decideDuplicate(
     pairId: string,
-    decision: 'confirmed_duplicate' | 'keep_both',
+    decision: DuplicateDecision,
   ) {
     if (!activeId) return;
     setDuplicatePairs((pairs) =>
       pairs.map((pair) =>
-        pair.id === pairId ? { ...pair, status: decision } : pair,
+        pair.id === pairId
+          ? {
+              ...pair,
+              status: decision === 'keep_both' ? 'keep_both' : 'confirmed_duplicate',
+              resolvedBy: 'researcher',
+            }
+          : pair,
       ),
     );
-    setDuplicateSummary((summary) => ({
-      ...summary,
-      needsReview: Math.max(0, summary.needsReview - 1),
-      researcherResolved: summary.researcherResolved + 1,
-    }));
     try {
       const response = await fetch(
         `/api/reviews/${activeId}/duplicates/${pairId}`,
@@ -950,6 +961,53 @@ export default function WorkspaceClient({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'The duplicate decision could not be saved.', `duplicate-${pairId}`);
       await loadImportWorkspace(activeId);
+    }
+  }
+
+  function changeDuplicateFilter(filter: DuplicateFilter) {
+    setDuplicateFilter(filter);
+    setDuplicatePage(1);
+    if (activeId) void loadImportWorkspace(activeId, 1, filter);
+  }
+
+  async function recheckDuplicates() {
+    if (!activeId || recheckingDuplicates) return;
+    if (
+      !window.confirm(
+        'Re-check every reference for duplicates with the current rules? Your own decisions are kept. Automatic removals and pending suggestions are recalculated, so wrongly removed records come back.',
+      )
+    )
+      return;
+    setRecheckingDuplicates(true);
+    setError('');
+    setNotice('');
+    try {
+      const response = await fetch(`/api/reviews/${activeId}/duplicates`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'recheck' }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        identifiersCorrected?: number;
+        autoConfirmed?: number;
+        needsReview?: number;
+        researcherDecisionsKept?: number;
+      };
+      if (!response.ok)
+        throw new Error(data.error || 'Duplicate re-check failed.');
+      setDuplicatePage(1);
+      await Promise.all([refresh(), loadImportWorkspace(activeId, 1)]);
+      setNotice(
+        `Duplicate re-check finished: ${data.autoConfirmed ?? 0} removed automatically, ${data.needsReview ?? 0} need your review, ${data.researcherDecisionsKept ?? 0} of your decisions kept${data.identifiersCorrected ? `, ${data.identifiersCorrected} DOI/PMID values corrected` : ''}.`,
+      );
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : 'Duplicate re-check failed.',
+        'step-2',
+      );
+    } finally {
+      setRecheckingDuplicates(false);
     }
   }
 
@@ -1421,7 +1479,10 @@ export default function WorkspaceClient({
         method: 'POST',
         body: form,
       });
-      const data = (await response.json()) as { error?: string };
+      const data = (await response.json()) as {
+        error?: string;
+        keptDecision?: 'include' | 'exclude' | 'unclear' | null;
+      };
       if (!response.ok)
         throw new Error(data.error || 'The full text could not be uploaded.');
       await Promise.all([
@@ -1429,7 +1490,11 @@ export default function WorkspaceClient({
         loadFullTextScreening(activeId),
       ]);
       setFullTextBatchProgress(null);
-      setNotice('Full text added and ready for review and screening.');
+      setNotice(
+        data.keptDecision
+          ? `Full text replaced. Your decision (${screeningDecisionLabel(data.keptDecision)}) was kept; AI votes and extracted values from the old PDF were cleared. Check the new PDF and change your decision if needed.`
+          : 'Full text added and ready for review and screening.',
+      );
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -1452,12 +1517,14 @@ export default function WorkspaceClient({
         error?: string;
         items?: FullTextScreeningItem[];
         providers?: ProviderStatus[];
+        withdrawnCount?: number;
       };
       if (!response.ok)
         throw new Error(
           data.error || 'Full-text screening results could not be loaded.',
         );
       setFullTextScreeningItems(data.items || []);
+      setFullTextWithdrawnCount(data.withdrawnCount ?? 0);
       setFullTextProviders(data.providers || []);
       return true;
     } catch (cause) {
@@ -2097,6 +2164,14 @@ export default function WorkspaceClient({
                 setView={setImportView}
                 loading={detailsLoading}
                 decide={decideDuplicate}
+                duplicateFilter={duplicateFilter}
+                changeDuplicateFilter={changeDuplicateFilter}
+                recheckDuplicates={recheckDuplicates}
+                recheckingDuplicates={recheckingDuplicates}
+                reloadLibrary={async () => {
+                  if (activeId)
+                    await Promise.all([refresh(), loadImportWorkspace(activeId, 1)]);
+                }}
                 continueToScreening={() => setStep(3)}
               />
             ) : step === 3 ? (
@@ -2161,6 +2236,7 @@ export default function WorkspaceClient({
                 )}
                 backToScreening={() => setStep(3)}
                 screeningItems={fullTextScreeningItems}
+                withdrawnCount={fullTextWithdrawnCount}
                 screeningProviders={fullTextProviders}
                 screeningRunningId={fullTextRunningId}
                 costConfirmed={fullTextCostConfirmed}
@@ -2353,6 +2429,11 @@ function ImportStep({
   setView,
   loading,
   decide,
+  duplicateFilter,
+  changeDuplicateFilter,
+  recheckDuplicates,
+  recheckingDuplicates,
+  reloadLibrary,
   continueToScreening,
 }: {
   activeId: string | null;
@@ -2373,10 +2454,16 @@ function ImportStep({
   view: 'upload' | 'duplicates' | 'history';
   setView: (view: 'upload' | 'duplicates' | 'history') => void;
   loading: boolean;
-  decide: (id: string, decision: 'confirmed_duplicate' | 'keep_both') => void;
+  decide: (id: string, decision: DuplicateDecision) => void;
+  duplicateFilter: DuplicateFilter;
+  changeDuplicateFilter: (filter: DuplicateFilter) => void;
+  recheckDuplicates: () => void;
+  recheckingDuplicates: boolean;
+  reloadLibrary: () => Promise<void>;
   continueToScreening: () => void;
 }) {
   const pending = duplicateSummary.needsReview;
+  const [showRecords, setShowRecords] = useState(true);
   return (
     <div data-error-target="step-2">
       <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
@@ -2435,7 +2522,7 @@ function ImportStep({
             [
               'duplicates',
               GitMerge,
-              `Duplicates${duplicateSummary.totalCandidates ? ` · ${duplicateSummary.totalCandidates}` : ''}`,
+              `Records & duplicates${duplicateSummary.totalCandidates ? ` · ${duplicateSummary.totalCandidates}` : ''}`,
             ],
             ['history', History, 'History'],
           ] as const
@@ -2450,7 +2537,7 @@ function ImportStep({
           </button>
         ))}
       </div>
-      {loading && (
+      {loading && !(view === 'duplicates' && showRecords) && (
         <div className="surface-card grid min-h-64 place-items-center text-sm text-muted-foreground">
           Loading review data…
         </div>
@@ -2550,22 +2637,75 @@ function ImportStep({
           </div>
         </section>
       )}
-      {!loading && view === 'duplicates' && (
+      {(!loading || showRecords) && view === 'duplicates' && (
         <>
           <div className="mb-4 flex flex-col justify-between gap-3 rounded-2xl border bg-card p-4 shadow-sm sm:flex-row sm:items-center">
             <div>
-              <p className="font-semibold">Confidence-based resolution</p>
+              <p className="font-semibold">Evidence-based resolution</p>
               <p className="mt-1 text-sm text-muted-foreground">
-                {duplicateSummary.autoResolved} matches above 90% were resolved
-                automatically. Expand any comparison to inspect its similarity,
-                source files, title, authors, and identifiers. {pending}{' '}
-                uncertain {pending === 1 ? 'pair needs' : 'pairs need'} your
-                review.
+                Every record is compared by DOI/PMID, title, abstract, authors,
+                year and record type, and copies of one article are grouped
+                around one kept record. A shared identifier only counts when the
+                title, abstract or authors agree. Records are removed automatically only at 95% or
+                more with no conflicting evidence:{' '}
+                {duplicateSummary.autoResolved} so far, and you can restore any
+                of them. {pending} uncertain{' '}
+                {pending === 1 ? 'pair needs' : 'pairs need'} your review.
               </p>
             </div>
+            <Button
+              variant="outline"
+              className="shrink-0"
+              disabled={recheckingDuplicates}
+              onClick={recheckDuplicates}
+            >
+              <RefreshCw className={recheckingDuplicates ? 'animate-spin' : ''} />
+              {recheckingDuplicates ? 'Re-checking…' : 'Re-check duplicates'}
+            </Button>
           </div>
-          <DuplicateQueue pairs={pairs} page={duplicatePage} decide={decide} error={error} errorTarget={errorTarget} />
-          {duplicateTotalPages > 1 && (
+          <div className="mb-4 flex gap-2 overflow-x-auto">
+            <button
+              onClick={() => setShowRecords(true)}
+              className={`h-9 shrink-0 rounded-full border px-4 text-sm font-medium transition ${showRecords ? 'border-primary bg-primary/10 text-primary' : 'bg-card text-muted-foreground hover:bg-muted'}`}
+            >
+              All records · {importSummary.totalRecords}
+            </button>
+            {(
+              [
+                ['all', `All matches · ${duplicateSummary.totalCandidates}`],
+                ['review', `Needs review · ${duplicateSummary.needsReview}`],
+                ['auto', `Auto-removed · ${duplicateSummary.autoResolved}`],
+                ['decided', `Your decisions · ${duplicateSummary.researcherResolved}`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => {
+                  setShowRecords(false);
+                  changeDuplicateFilter(key);
+                }}
+                className={`h-9 shrink-0 rounded-full border px-4 text-sm font-medium transition ${!showRecords && duplicateFilter === key ? 'border-primary bg-primary/10 text-primary' : 'bg-card text-muted-foreground hover:bg-muted'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {showRecords && activeId ? (
+            <RecordLibrary
+              key={activeId}
+              reviewId={activeId}
+              refreshKey={JSON.stringify([importSummary, duplicateSummary])}
+              restore={(pairId) => decide(pairId, 'keep_both')}
+              showReview={() => {
+                setShowRecords(false);
+                changeDuplicateFilter('review');
+              }}
+              onChanged={reloadLibrary}
+            />
+          ) : (
+            <DuplicateQueue pairs={pairs} page={duplicatePage} decide={decide} error={error} errorTarget={errorTarget} />
+          )}
+          {!showRecords && duplicateTotalPages > 1 && (
             <div className="mt-4 flex items-center justify-between rounded-2xl border bg-card px-4 py-3 text-sm">
               <span className="text-muted-foreground">
                 Duplicate audit page {duplicatePage} of {duplicateTotalPages}
@@ -2609,6 +2749,21 @@ function ImportStep({
   );
 }
 
+/** Source databases of a file, with record counts when it mixes several. */
+function SourceBadges({ sources, fallback }: { sources: SourceCount[]; fallback: string }) {
+  const items = sources.length ? sources : [{ source: fallback, count: 0 }];
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {items.map((item) => (
+        <Badge key={item.source} variant="outline">
+          {sourceLabel(item.source)}
+          {items.length > 1 ? ` · ${item.count}` : ''}
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
 function ImportQuality({
   diagnostics,
 }: {
@@ -2621,7 +2776,7 @@ function ImportQuality({
           <p className="text-xs font-semibold uppercase tracking-[.14em] text-muted-foreground">
             Detected source
           </p>
-          <p className="mt-1 font-semibold">{diagnostics.sourceDatabase}</p>
+          <div className="mt-1.5"><SourceBadges sources={diagnostics.sources} fallback={diagnostics.sourceDatabase} /></div>
         </div>
         <Badge variant="outline" className="bg-card">
           Field check complete
@@ -2699,7 +2854,7 @@ function DuplicateQueue({
 }: {
   pairs: DuplicatePair[];
   page: number;
-  decide: (id: string, decision: 'confirmed_duplicate' | 'keep_both') => void;
+  decide: (id: string, decision: DuplicateDecision) => void;
   error: string;
   errorTarget: string | null;
 }) {
@@ -2711,100 +2866,139 @@ function DuplicateQueue({
             <CheckCircle2 />
           </span>
           <h2 className="mt-4 text-lg font-semibold">
-            No duplicate comparisons yet
+            No duplicate comparisons here
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            Add two or more database exports and possible matches will appear
-            here with their source and similarity.
+            Possible matches appear here with their evidence once two or more
+            records look alike. Try another filter to see the rest.
           </p>
         </div>
       </div>
     );
   return (
     <div className="space-y-3">
-      {pairs.map((pair, index) => (
-        <details key={pair.id} data-error-target={`duplicate-${pair.id}`} className="surface-card group overflow-hidden">
-          {errorTarget === `duplicate-${pair.id}` && <p className="mx-4 mt-4 rounded-lg bg-destructive/8 px-3 py-2 text-xs leading-5 text-destructive">{error}</p>}
-          <summary className="cursor-pointer list-none px-4 py-4 sm:px-5">
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <DuplicateStatus pair={pair} />
-                  <Badge variant="outline" className="bg-card">
-                    {pair.confidence}% similarity
-                  </Badge>
-                  <span className="text-xs text-muted-foreground">
-                    Comparison {(page - 1) * 100 + index + 1}
-                  </span>
+      {pairs.map((pair, index) => {
+        const removed = pair.status === 'confirmed_duplicate';
+        return (
+          <details key={pair.id} data-error-target={`duplicate-${pair.id}`} className="surface-card group overflow-hidden">
+            {errorTarget === `duplicate-${pair.id}` && <p className="mx-4 mt-4 rounded-lg bg-destructive/8 px-3 py-2 text-xs leading-5 text-destructive">{error}</p>}
+            <summary className="cursor-pointer list-none px-4 py-4 sm:px-5">
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <DuplicateStatus pair={pair} />
+                    <Badge variant="outline" className="bg-card">
+                      {pair.confidence}% confidence
+                    </Badge>
+                    <span className="text-xs text-muted-foreground">
+                      Comparison {(page - 1) * 100 + index + 1}
+                    </span>
+                  </div>
+                  <p className="mt-2 truncate text-sm font-semibold">
+                    {pair.leftTitle || 'Untitled reference'}
+                  </p>
+                  <p className="mt-1 truncate text-xs text-muted-foreground">
+                    {pair.leftSource || 'Unknown source'} ↔{' '}
+                    {pair.rightSource || 'Unknown source'} ·{' '}
+                    {pair.rightTitle || 'Untitled reference'}
+                  </p>
                 </div>
-                <p className="mt-2 truncate text-sm font-semibold">
-                  {pair.leftTitle || 'Untitled reference'}
-                </p>
-                <p className="mt-1 truncate text-xs text-muted-foreground">
-                  {pair.leftSource || 'Unknown source'} ↔{' '}
-                  {pair.rightSource || 'Unknown source'} ·{' '}
-                  {pair.rightTitle || 'Untitled reference'}
-                </p>
+                <ChevronDown className="mt-1 size-5 shrink-0 text-muted-foreground transition group-open:rotate-180" />
               </div>
-              <ChevronDown className="mt-1 size-5 shrink-0 text-muted-foreground transition group-open:rotate-180" />
-            </div>
-          </summary>
-          <div className="border-t">
-            <div className="grid md:grid-cols-2">
-              <ReferenceSide
-                label="Record A"
-                title={pair.leftTitle}
-                authors={pair.leftAuthors}
-                year={pair.leftYear}
-                source={pair.leftSource}
-                fileName={pair.leftFileName}
-                identifier={
-                  pair.leftDoi
-                    ? `DOI ${pair.leftDoi}`
-                    : pair.leftPmid
-                      ? `PMID ${pair.leftPmid}`
-                      : 'No identifier'
-                }
-              />
-              <ReferenceSide
-                label="Record B"
-                title={pair.rightTitle}
-                authors={pair.rightAuthors}
-                year={pair.rightYear}
-                source={pair.rightSource}
-                fileName={pair.rightFileName}
-                identifier={
-                  pair.rightDoi
-                    ? `DOI ${pair.rightDoi}`
-                    : pair.rightPmid
-                      ? `PMID ${pair.rightPmid}`
-                      : 'No identifier'
-                }
-              />
-            </div>
-            {pair.status === 'suggested' && (
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-amber-50/60 px-5 py-4 dark:bg-amber-950/15">
+            </summary>
+            <div className="border-t">
+              {pair.reasons.length > 0 && (
+                <div className="border-b bg-muted/40 px-5 py-3">
+                  <p className="text-xs font-semibold uppercase tracking-[.14em] text-muted-foreground">
+                    Why this score
+                  </p>
+                  <ul className="mt-2 flex flex-wrap gap-1.5">
+                    {pair.reasons.map((reason) => (
+                      <li key={reason} className="rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground">
+                        {reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="grid md:grid-cols-2">
+                <ReferenceSide
+                  label={removed ? 'Record A · kept' : 'Record A'}
+                  title={pair.leftTitle}
+                  authors={pair.leftAuthors}
+                  year={pair.leftYear}
+                  journal={pair.leftJournal}
+                  hasAbstract={pair.leftHasAbstract}
+                  source={pair.leftSource}
+                  fileName={pair.leftFileName}
+                  doi={pair.leftDoi}
+                  pmid={pair.leftPmid}
+                />
+                <ReferenceSide
+                  label={removed ? 'Record B · removed' : 'Record B'}
+                  muted={removed}
+                  title={pair.rightTitle}
+                  authors={pair.rightAuthors}
+                  year={pair.rightYear}
+                  journal={pair.rightJournal}
+                  hasAbstract={pair.rightHasAbstract}
+                  source={pair.rightSource}
+                  fileName={pair.rightFileName}
+                  doi={pair.rightDoi}
+                  pmid={pair.rightPmid}
+                />
+              </div>
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 border-t px-5 py-4 ${pair.status === 'suggested' ? 'bg-amber-50/60 dark:bg-amber-950/15' : 'bg-muted/30'}`}
+              >
                 <p className="text-sm text-muted-foreground">
-                  Are these the same study record?
+                  {pair.status === 'suggested'
+                    ? 'Are these the same study record?'
+                    : removed
+                      ? pair.resolvedBy === 'auto'
+                        ? 'Record B was removed automatically. Restore it if this is wrong.'
+                        : 'You marked record B as a duplicate.'
+                      : 'Both records are kept.'}
                 </p>
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    onClick={() => decide(pair.id, 'keep_both')}
-                  >
-                    Keep both
-                  </Button>
-                  <Button
-                    onClick={() => decide(pair.id, 'confirmed_duplicate')}
-                  >
-                    <GitMerge /> Mark duplicate
-                  </Button>
+                <div className="flex flex-wrap gap-2">
+                  {pair.status !== 'keep_both' && (
+                    <Button
+                      variant="outline"
+                      onClick={() => decide(pair.id, 'keep_both')}
+                    >
+                      {removed ? (
+                        <>
+                          <RotateCcw /> Restore B · not a duplicate
+                        </>
+                      ) : (
+                        'Keep both'
+                      )}
+                    </Button>
+                  )}
+                  {pair.status !== 'keep_both' && (
+                    <Button
+                      variant="outline"
+                      onClick={() => decide(pair.id, 'keep_other')}
+                    >
+                      <ArrowLeftRight /> Keep B, remove A
+                    </Button>
+                  )}
+                  {!removed && (
+                    <Button
+                      onClick={() => decide(pair.id, 'confirmed_duplicate')}
+                    >
+                      <GitMerge />{' '}
+                      {pair.status === 'keep_both'
+                        ? 'Mark as duplicate (remove B)'
+                        : 'Keep A, remove B'}
+                    </Button>
+                  )}
                 </div>
               </div>
-            )}
-          </div>
-        </details>
-      ))}
+            </div>
+          </details>
+        );
+      })}
     </div>
   );
 }
@@ -2819,37 +3013,45 @@ function DuplicateStatus({ pair }: { pair: DuplicatePair }) {
   if (pair.status === 'keep_both')
     return (
       <Badge className="bg-sky-100 text-sky-800 hover:bg-sky-100 dark:bg-sky-950/40 dark:text-sky-300">
-        Kept as separate records
+        {pair.resolvedBy === 'researcher' ? 'Kept as separate records' : 'Separate records'}
       </Badge>
     );
   return (
     <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300">
-      {pair.confidence > 90
-        ? 'Duplicate · auto-resolved'
-        : 'Duplicate confirmed'}
+      {pair.resolvedBy === 'auto'
+        ? 'Duplicate · auto-removed'
+        : 'Duplicate · your decision'}
     </Badge>
   );
 }
 
 function ReferenceSide({
   label,
+  muted = false,
   title,
   authors,
   year,
+  journal,
+  hasAbstract,
   source,
   fileName,
-  identifier,
+  doi,
+  pmid,
 }: {
   label: string;
+  muted?: boolean;
   title: string | null;
   authors: string | null;
   year: string | null;
+  journal: string | null;
+  hasAbstract: boolean;
   source: string;
   fileName: string;
-  identifier: string;
+  doi: string | null;
+  pmid: string | null;
 }) {
   return (
-    <div className="min-w-0 border-b p-5 last:border-b-0 md:border-b-0 md:border-r md:last:border-r-0">
+    <div className={`min-w-0 border-b p-5 last:border-b-0 md:border-b-0 md:border-r md:last:border-r-0 ${muted ? 'opacity-70' : ''}`}>
       <p className="text-xs font-semibold uppercase tracking-[.14em] text-primary">
         {label}
       </p>
@@ -2871,9 +3073,20 @@ function ReferenceSide({
         {authors || 'Authors not supplied'}
         {year ? ` · ${year}` : ''}
       </p>
-      <p className="mt-3 inline-flex rounded-lg bg-muted px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
-        {identifier}
-      </p>
+      {journal && (
+        <p className="mt-1 text-sm italic text-muted-foreground">{journal}</p>
+      )}
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        <span className="rounded-lg bg-muted px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+          {doi ? `DOI ${doi}` : 'No DOI'}
+        </span>
+        <span className="rounded-lg bg-muted px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+          {pmid ? `PMID ${pmid}` : 'No PMID'}
+        </span>
+        <span className="rounded-lg bg-muted px-2.5 py-1.5 text-xs text-muted-foreground">
+          {hasAbstract ? 'Has abstract' : 'No abstract'}
+        </span>
+      </div>
     </div>
   );
 }
@@ -2912,7 +3125,7 @@ function ImportHistory({ uploads }: { uploads: UploadHistory[] }) {
                 </div>
               </TableCell>
               <TableCell>
-                <Badge variant="outline">{item.sourceDatabase}</Badge>
+                <SourceBadges sources={item.sources} fallback={item.sourceDatabase} />
               </TableCell>
               <TableCell className="text-muted-foreground">
                 {new Date(item.createdAt).toLocaleString()}
@@ -3329,6 +3542,7 @@ function ScreeningSetup({
                 </p>
               </div>
             </div>
+            <div className="flex shrink-0 flex-col items-stretch gap-2 sm:items-end">
             {activeId && summary.aiAssessed > 0 ? (
               <a
                 href={`/api/reviews/${activeId}/screening/export`}
@@ -3341,6 +3555,8 @@ function ScreeningSetup({
                 <Download className="size-4" /> Export available after screening
               </span>
             )}
+            <ScreeningRisExport reviewId={activeId} stage="title_abstract" />
+            </div>
           </div>
         </div>
         <CategorizedResults
@@ -3662,7 +3878,7 @@ function CategorizedResults({
                           Poirot: {screeningDecisionLabel(item.openaiDecision)}
                         </span>
                         <span className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-slate-700">
-                          Zeous: {screeningDecisionLabel(item.zeousDecision)}
+                          Murdoch: {screeningDecisionLabel(item.zeousDecision)}
                         </span>
                       </div>
                       {(item.geminiReason ||
@@ -3681,7 +3897,7 @@ function CategorizedResults({
                           )}
                           {item.zeousReason && (
                             <p className="rounded-lg bg-slate-100 px-3 py-2 text-xs leading-5 text-slate-700">
-                              <strong>Zeous:</strong> {item.zeousReason}
+                              <strong>Murdoch:</strong> {item.zeousReason}
                             </p>
                           )}
                         </div>
@@ -3811,6 +4027,7 @@ function FullTextStep({
   adjudicatorReady,
   backToScreening,
   screeningItems,
+  withdrawnCount,
   screeningProviders,
   screeningRunningId,
   costConfirmed,
@@ -3846,6 +4063,7 @@ function FullTextStep({
   adjudicatorReady: boolean;
   backToScreening: () => void;
   screeningItems: FullTextScreeningItem[];
+  withdrawnCount: number;
   screeningProviders: ProviderStatus[];
   screeningRunningId: string | null;
   costConfirmed: boolean;
@@ -4216,7 +4434,7 @@ function FullTextStep({
               Investigate the complete articles
             </h2>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
-              Miss Marple, Poirot, and Zeous independently apply your saved
+              Miss Marple, Poirot, and Murdoch independently apply your saved
               inclusion and exclusion criteria. Sherlock Holmes is available
               only when their decisions do not produce an include or exclude
               majority.
@@ -4236,7 +4454,7 @@ function FullTextStep({
           {[
             ['gemini', 'Miss Marple', 'First-line detective'],
             ['openai', 'Poirot', 'First-line detective'],
-            ['zeous', 'Zeous', 'First-line detective'],
+            ['zeous', 'Murdoch', 'First-line detective'],
             ['adjudicator', 'Sherlock Holmes', 'Conflict detective'],
           ].map(([id, name, role]) => {
             const provider = screeningProviders.find((item) => item.id === id);
@@ -4410,6 +4628,26 @@ function FullTextStep({
         )}
 
         <div id="fulltext-decisions" className="scroll-mt-24" />
+        {withdrawnCount > 0 && (
+          <p className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+            {withdrawnCount} article{withdrawnCount === 1 ? '' : 's'} with an uploaded PDF{' '}
+            {withdrawnCount === 1 ? 'is' : 'are'} hidden here because{' '}
+            {withdrawnCount === 1 ? 'it is' : 'they are'} no longer included at title and abstract
+            screening. {withdrawnCount === 1 ? 'It is' : 'They are'} also left out of data extraction.
+            Include {withdrawnCount === 1 ? 'it' : 'them'} again at title and abstract to bring the PDF and
+            your decisions back.
+          </p>
+        )}
+        <div className="mt-5 flex flex-col justify-between gap-3 rounded-2xl border bg-card/80 p-4 sm:flex-row sm:items-center">
+          <div>
+            <p className="font-semibold">Export full-text results</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Download a filtered RIS library with each article&apos;s
+              full-text decision and reasoning in the notes.
+            </p>
+          </div>
+          <ScreeningRisExport reviewId={reviewId} stage="full_text" />
+        </div>
         {screeningItems.length === 0 ? (
           <div className="mt-5 rounded-2xl border border-dashed p-6 text-center text-sm text-muted-foreground">
             Add or retrieve at least one included article full text to begin
@@ -4672,15 +4910,17 @@ function ResearcherDecisionBadge({
 }: {
   decision: 'include' | 'exclude' | 'unclear';
 }) {
+  // Solid, labelled badge to match title/abstract screening: the researcher's
+  // decision is final and should read as such.
   const style =
     decision === 'include'
-      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+      ? 'bg-emerald-600 text-white'
       : decision === 'exclude'
-        ? 'border-rose-200 bg-rose-50 text-rose-800'
-        : 'border-violet-200 bg-violet-50 text-violet-800';
+        ? 'bg-rose-600 text-white'
+        : 'bg-violet-600 text-white';
   return (
-    <Badge variant="outline" className={`shrink-0 ${style}`}>
-      {screeningDecisionLabel(decision)}
+    <Badge className={`shrink-0 ${style}`}>
+      Researcher: {screeningDecisionLabel(decision)}
     </Badge>
   );
 }
@@ -4689,6 +4929,11 @@ function fullTextCategory(item: FullTextScreeningItem) {
   if (item.researcherDecision === 'include') return 'include';
   if (item.researcherDecision === 'exclude') return 'exclude';
   if (item.researcherDecision === 'unclear') return 'conflict';
+  return fullTextAiCategory(item);
+}
+
+/** The three detectives' majority, ignoring any researcher decision. */
+function fullTextAiCategory(item: FullTextScreeningItem) {
   if (
     item.marpleStatus !== 'complete' ||
     item.poirotStatus !== 'complete' ||
@@ -4762,7 +5007,24 @@ function FullTextResultCard({
           )}
         </div>
       </div>
-      <div className="mt-2 flex flex-wrap gap-2 text-xs font-semibold">
+      {item.researcherDecision && (() => {
+        const ai = fullTextAiCategory(item);
+        const overridden =
+          ai !== 'pending' &&
+          ai !== (item.researcherDecision === 'unclear' ? 'conflict' : item.researcherDecision);
+        return (
+          <p className="mt-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs leading-5 text-foreground">
+            <strong>Your decision is final.</strong>{' '}
+            {overridden
+              ? `It overrides the detectives' ${ai === 'conflict' ? 'split vote' : `majority (${screeningDecisionLabel(ai)})`}.`
+              : ai === 'pending'
+                ? 'The detectives have not finished; their votes will not change it.'
+                : 'The detectives agree with it.'}{' '}
+            AI votes below are advisory.
+          </p>
+        );
+      })()}
+      <div className={`mt-2 flex flex-wrap gap-2 text-xs font-semibold ${item.researcherDecision ? 'opacity-60' : ''}`}>
         <span className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-slate-700">
           Miss Marple: {screeningDecisionLabel(item.marpleDecision)}
         </span>
@@ -4770,11 +5032,11 @@ function FullTextResultCard({
           Poirot: {screeningDecisionLabel(item.poirotDecision)}
         </span>
         <span className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-slate-700">
-          Zeous: {screeningDecisionLabel(item.zeousDecision)}
+          Murdoch: {screeningDecisionLabel(item.zeousDecision)}
         </span>
       </div>
       {(item.marpleReason || item.poirotReason || item.zeousReason) && (
-        <div className="mt-2 grid gap-2">
+        <div className={`mt-2 grid gap-2 ${item.researcherDecision ? 'opacity-60' : ''}`}>
           {item.marpleReason && (
             <p className="rounded-lg bg-slate-100 px-3 py-2 text-xs leading-5 text-slate-700">
               <strong>Miss Marple:</strong> {item.marpleReason}
@@ -4787,7 +5049,7 @@ function FullTextResultCard({
           )}
           {item.zeousReason && (
             <p className="rounded-lg bg-slate-100 px-3 py-2 text-xs leading-5 text-slate-700">
-              <strong>Zeous:</strong> {item.zeousReason}
+              <strong>Murdoch:</strong> {item.zeousReason}
             </p>
           )}
         </div>
@@ -4816,9 +5078,9 @@ function FullTextResultCard({
             size="sm"
             variant="outline"
             className={item.researcherDecision === decision
-              ? decision === 'include' ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
-                : decision === 'exclude' ? 'border-rose-500 bg-rose-50 text-rose-800'
-                  : 'border-violet-500 bg-violet-50 text-violet-800'
+              ? decision === 'include' ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700 hover:text-white'
+                : decision === 'exclude' ? 'border-rose-600 bg-rose-600 text-white hover:bg-rose-700 hover:text-white'
+                  : 'border-violet-600 bg-violet-600 text-white hover:bg-violet-700 hover:text-white'
               : ''}
             disabled={saving}
             onClick={() => decide(item.id, decision)}
@@ -4917,7 +5179,7 @@ function ScreeningCard({
             error={reference.openaiError}
           />
           <ModelAssessment
-            label="Zeous"
+            label="Murdoch"
             status={reference.zeousStatus}
             decision={reference.zeousDecision}
             reason={reference.zeousReason}
@@ -4945,7 +5207,7 @@ function ScreeningCard({
             <span className="mt-1 block">
               Miss Marple: {screeningDecisionLabel(reference.geminiDecision)} ·
               Poirot: {screeningDecisionLabel(reference.openaiDecision)} ·
-              Zeous: {screeningDecisionLabel(reference.zeousDecision)}
+              Murdoch: {screeningDecisionLabel(reference.zeousDecision)}
             </span>
             {reference.adjudicatorStatus === 'complete' && (
               <span className="mt-1 block">
@@ -5109,7 +5371,7 @@ function fullTextDetectiveIssues(item: FullTextScreeningItem) {
       error: item.marpleError,
     },
     { name: 'Poirot', status: item.poirotStatus, error: item.poirotError },
-    { name: 'Zeous', status: item.zeousStatus, error: item.zeousError },
+    { name: 'Murdoch', status: item.zeousStatus, error: item.zeousError },
   ].filter(
     (issue): issue is { name: string; status: string; error: string | null } =>
       issue.status === 'failed' || Boolean(issue.error),

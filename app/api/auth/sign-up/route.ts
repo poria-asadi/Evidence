@@ -1,8 +1,9 @@
 import { env } from 'cloudflare:workers';
-import { hashPassword, isSameOriginPost, normalizeEmail, normalizeUsername,
+import { createSession, hashPassword, isSameOriginPost, normalizeEmail, normalizeUsername,
   PASSWORD_ITERATIONS, readAuthInput, validPassword, validProfileField } from '@/lib/auth';
 import { codeDigest, newVerificationCode, sendVerificationEmail,
   VERIFICATION_CODE_LIFETIME_MS, verificationConfigured } from '@/lib/verification-email';
+import { createAccount, emailVerificationRequired } from '@/lib/accounts';
 
 export async function POST(request: Request) {
   if (!isSameOriginPost(request)) return Response.json({ error: 'Invalid request origin.' }, { status: 403 });
@@ -19,11 +20,23 @@ export async function POST(request: Request) {
       !validProfileField(fieldOfStudy) || !validProfileField(educationLevel))
     return Response.json({ error: 'Complete your name, field of study and education level.' }, { status: 400 });
   if (!validPassword(body?.password)) return Response.json({ error: 'Use a password with at least 12 characters.' }, { status: 400 });
-  if (!verificationConfigured()) return Response.json({ error: 'Email verification is not configured yet. Please contact the site administrator.' }, { status: 503 });
+  const requireVerification = emailVerificationRequired();
+  if (requireVerification && !verificationConfigured()) return Response.json({ error: 'Email verification is not configured yet. Please contact the site administrator.' }, { status: 503 });
 
   const existing = await env.DB.prepare(`SELECT u.id FROM users u LEFT JOIN account_credentials c ON c.user_id = u.id
     WHERE lower(u.email) = ? OR c.username = ? LIMIT 1`).bind(email, username).first();
   if (existing) return Response.json({ error: 'This email or username is already registered.' }, { status: 409 });
+
+  if (!requireVerification) {
+    const { hash, salt } = await hashPassword(body.password);
+    const userId = await createAccount({ email, username, firstName: firstName.trim(), lastName: lastName.trim(),
+      fieldOfStudy: fieldOfStudy.trim(), educationLevel: educationLevel.trim(), passwordHash: hash,
+      passwordSalt: salt, passwordIterations: PASSWORD_ITERATIONS }, null);
+    if (!userId) return Response.json({ error: 'This email or username is already registered.' }, { status: 409 });
+    const cookie = await createSession(userId, request);
+    return Response.json({ ok: true, awaitingCode: false }, { status: 201,
+      headers: { 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
+  }
   const now = Date.now();
   const code = newVerificationCode();
   const codeHash = await codeDigest(email, code);
@@ -48,5 +61,5 @@ export async function POST(request: Request) {
       .bind(email, codeHash).run();
     return Response.json({ error: 'The verification email could not be sent. Please try again.' }, { status: 502 });
   }
-  return Response.json({ ok: true, email }, { headers: { 'Cache-Control': 'no-store' } });
+  return Response.json({ ok: true, email, awaitingCode: true }, { headers: { 'Cache-Control': 'no-store' } });
 }

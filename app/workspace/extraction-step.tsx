@@ -27,6 +27,7 @@ type ExtractionState = {
     preview: string[][];
   } | null;
   includedCount: number;
+  awaitingDecisionCount?: number;
   providers: Record<ExtractionProvider, DetectiveSummary>;
   articles: { id: string; title: string; results: Record<ExtractionProvider, DetectiveResult> }[];
 };
@@ -275,6 +276,7 @@ export default function ExtractionStep({ reviewId, back, onHelp, estimate, onCom
       </div>
       <div className="flex flex-wrap gap-2"><StepHelpButton onClick={onHelp} /><Button variant="outline" onClick={back}>Return to full-text screening</Button></div>
     </div>
+    {state?.awaitingDecisionCount ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-sm text-orange-950"><p><strong>{state.awaitingDecisionCount} full-text article{state.awaitingDecisionCount === 1 ? '' : 's'} the detectives would include {state.awaitingDecisionCount === 1 ? 'is' : 'are'} waiting for your decision.</strong> Only articles you include at full text are extracted.</p><Button variant="outline" size="sm" onClick={back}>Review in full-text screening</Button></div> : null}
 
     <DemoQuotaNotice stage="extraction" />
 
@@ -378,7 +380,7 @@ export default function ExtractionStep({ reviewId, back, onHelp, estimate, onCom
             {!summary?.configured && <p className="mt-4 text-xs text-rose-700">Model configuration is required.</p>}
             {state?.template && summary?.configured && !summary.prepared && <Button variant="outline" className="mt-4 w-full" disabled={Boolean(busy)} onClick={() => void analyze(provider)}><Sparkles />Prepare columns</Button>}
             <Button className="mt-4 w-full" disabled={!state?.template || !summary?.configured || !available || Boolean(busy)} onClick={() => void extract(provider)}><Sparkles />{busy === 'extract' && activeProvider === provider ? 'Extracting…' : `${runMode === 'completed' ? 'Re-extract' : 'Extract'} ${selectionMode === 'all' ? available : Math.min(articleCount, available)} article(s) with ${EXTRACTION_PROVIDER_LABELS[provider]}`}</Button>
-            <RunEstimate stage="extraction" count={busy === 'extract' && activeProvider === provider ? Math.max(0, runTotal - progress) : selectionMode === 'all' ? available : Math.min(articleCount, available)} benchmark={estimate} columnCount={selectedColumnCount} setupUnits={summary?.prepared ? 0 : Math.ceil(selectedColumnCount / 20)} running={busy === 'extract' && activeProvider === provider} remaining={busy === 'extract' && activeProvider === provider} />
+            <RunEstimate stage="extraction" count={busy === 'extract' && activeProvider === provider ? Math.max(0, runTotal - progress) : selectionMode === 'all' ? available : Math.min(articleCount, available)} benchmark={estimate} columnCount={selectedColumnCount} running={busy === 'extract' && activeProvider === provider} remaining={busy === 'extract' && activeProvider === provider} />
             {busy === 'extract' && activeProvider === provider && <div className="mt-3"><p className="mb-2 truncate text-xs text-muted-foreground">{progress}/{runTotal} · {currentArticle}</p><Progress value={runTotal ? progress / runTotal * 100 : 0} /></div>}
             {Boolean(summary?.extractedCount) && <a href={`/api/reviews/${reviewId}/extraction/export?provider=${provider}`} className="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-primary hover:underline"><Download className="size-4" />Download final extraction sheet</a>}
           </div>;
@@ -389,15 +391,16 @@ export default function ExtractionStep({ reviewId, back, onHelp, estimate, onCom
     <section id="extracted-articles" className="surface-card scroll-mt-24 p-5 sm:p-6">
       <h2 className="text-lg font-semibold">Extracted articles</h2>
       <p className="mt-1 text-sm text-muted-foreground">Open an article to review Gadget and Murdoch&apos;s extracted values. NR means Not Retrieved: the requested data was not found or could not be verified.</p>
+      <p className="mt-2 inline-flex items-center gap-2 rounded-lg border border-orange-300 bg-orange-100 px-3 py-1.5 text-xs font-semibold text-orange-900"><span className="size-3 rounded-sm bg-orange-500" /> Orange cells need your review: the models disagreed or the evidence could not be fully verified. They are orange in the downloaded sheet too.</p>
       <div className="mt-5 divide-y rounded-xl border">{state?.articles.length ? state.articles.map((article) => <details key={article.id} data-error-target={`extracted-${article.id}`} className="group px-4 py-3">
         <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-3 text-sm"><span className="min-w-0 flex-1 font-medium">{article.title}</span><span className="flex flex-wrap gap-2">{EXTRACTION_PROVIDERS.map((provider) => {
           const result = article.results[provider];
-          return <span key={provider} className={`rounded-full px-2 py-1 text-[11px] font-semibold ${result.extracted ? result.reviewFields.length ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>{EXTRACTION_PROVIDER_LABELS[provider]} · {result.extracted ? result.reviewFields.length ? 'Review' : 'Done' : 'Pending'}</span>;
+          return <span key={provider} className={`rounded-full px-2 py-1 text-[11px] font-semibold ${result.extracted ? result.reviewFields.length ? 'bg-orange-500 text-white' : 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>{EXTRACTION_PROVIDER_LABELS[provider]} · {result.extracted ? result.reviewFields.length ? `⚠ ${result.reviewFields.length} field${result.reviewFields.length === 1 ? '' : 's'} to review` : 'Done' : 'Pending'}</span>;
         })}</span></summary>
         <div className="mt-4 overflow-x-auto rounded-xl border"><table className="min-w-[32rem] w-full text-left text-xs"><thead className="bg-muted/60"><tr><th className="w-1/3 p-3">Sheet column</th>{EXTRACTION_PROVIDERS.map((provider) => <th key={provider} className="w-2/3 p-3">{EXTRACTION_PROVIDER_LABELS[provider]}</th>)}</tr></thead><tbody>{state.template?.headers.map((header, index) => <tr key={`${index}-${header}`} className="border-t align-top"><th className="p-3 font-semibold">{header}</th>{EXTRACTION_PROVIDERS.map((provider) => {
           const result = article.results[provider];
           const review = result.reviewFields.find((field) => field.index === index);
-          return <td key={provider} className={`whitespace-pre-wrap break-words p-3 ${review ? 'bg-amber-50' : ''}`}>{!result.extracted ? <span className="text-muted-foreground">Pending</span> : review ? <span className="text-amber-800">{result.values?.[index] || 'NR'}<span className="mt-1 block text-[11px]">Needs review: {review.reason}</span></span> : result.values?.[index] || 'NR'}</td>;
+          return <td key={provider} className={`whitespace-pre-wrap break-words p-3 ${review ? 'border-l-4 border-orange-500 bg-orange-100' : ''}`}>{!result.extracted ? <span className="text-muted-foreground">Pending</span> : review ? <span className="font-semibold text-orange-950">{result.values?.[index] || 'NR'}<span className="mt-1.5 block rounded-md bg-orange-500/15 px-2 py-1 text-[11px] font-medium text-orange-900">⚠ Needs review: {review.reason}</span></span> : result.values?.[index] || 'NR'}</td>;
         })}</tr>)}</tbody></table></div>
         <div className="mt-3 flex flex-wrap gap-2">{EXTRACTION_PROVIDERS.map((provider) => article.results[provider].extracted && <Button key={provider} variant="outline" size="sm" disabled={Boolean(busy) || !state.providers[provider].configured} onClick={() => void reextract(article.id, article.title, provider)}><Sparkles />{busy === 'reextract' && activeProvider === provider && currentArticle === article.title ? 'Updating…' : `Re-extract with ${EXTRACTION_PROVIDER_LABELS[provider]}`}</Button>)}</div>
       </details>) : <p className="p-4 text-sm text-muted-foreground">No full-text articles are currently included.</p>}</div>

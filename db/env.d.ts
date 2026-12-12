@@ -12,6 +12,8 @@ declare namespace Cloudflare {
     RESEND_API_KEY?: string;
     VERIFICATION_EMAIL_FROM?: string;
     AUTH_CODE_SECRET?: string;
+    REQUIRE_EMAIL_VERIFICATION?: string;
+    ADMIN_USERNAMES?: string;
     NETARZ_FX_API_KEY?: string;
   }
 }

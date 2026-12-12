@@ -43,6 +43,20 @@ For an existing database, back it up and apply `drizzle/0016_grey_rachel_grey.sq
 
 Password recovery uses the same `RESEND_API_KEY` and `VERIFICATION_EMAIL_FROM` settings as signup email. Set `APP_PUBLIC_URL` to the public site origin so reset links point to the correct deployment. Apply `drizzle/0017_password_reset_tokens.sql` after `0016` before enabling the new recovery pages. Reset links expire after 30 minutes, can be used once, and invalidate existing sessions after a password change.
 
+## Duplicate detection
+
+Detection runs in three steps (`lib/deduplication.ts`):
+
+1. **Candidates.** Records that share a DOI or PMID, an abstract opening, rare title words, or first author and year are compared.
+2. **Scoring.** Each pair gets a 0–100 confidence from DOI, PMID, title, abstract, authors, year and record type. Errata, letters and comments are kept apart from the articles they mention. A shared identifier counts only when the title, abstract, or authors and year agree.
+3. **Grouping.** Copies of one article form a group with one kept record: the one that already has screening work, otherwise the most complete one. Records with different DOIs or PMIDs are never grouped automatically.
+
+A record is removed automatically only at 95% or higher with no conflicting evidence. Pairs from 70% to 94% wait for a researcher decision. The **All records** list shows every imported record with its source and status. Researchers can restore a removed record or mark two records as duplicates there. **Re-check duplicates** recalculates every automatic and pending pair and keeps researcher decisions.
+
+Each record's source database is read from its own tags and accession number (`lib/record-source.ts`), so files that mix several databases are labelled correctly. The file name is used only when a record has no such evidence. Run `pnpm test:deduplication` to check the rules.
+
+For an existing database, back it up and apply `drizzle/0018_duplicate_evidence.sql` and `drizzle/0019_reference_source.sql` after `0017`. `0018` adds the evidence, resolver and update-time columns to `duplicate_pairs`. `0019` adds the source of each record, which is filled in when a review's import step is next opened. Existing reviews keep their old pairs until **Re-check duplicates** is run.
+
 ## Repository contents
 
 The application code, database schema and migrations, configuration, lockfile, and required browser PDF runtime assets are committed. Dependencies, build output, local databases, temporary files, and real environment values are excluded.

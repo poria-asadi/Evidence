@@ -36,7 +36,7 @@ const flaggedParts = unzipSync(flagged);
 const flaggedXml = strFromU8(flaggedParts['xl/worksheets/sheet1.xml']);
 const flaggedStyles = strFromU8(flaggedParts['xl/styles.xml']);
 assert.match(flaggedXml, /<c r="B2" s="1" t="inlineStr">/);
-assert.match(flaggedStyles, /fgColor rgb="FFFFD7A8"/);
+assert.match(flaggedStyles, /fgColor rgb="FFFFA54C"/);
 assert.deepEqual(readExtractionTemplate('flagged.xlsx', flagged).preview[0], ['Example', '42', 'NR']);
 const flaggedCsv = strFromU8(completeExtractionSheet(csv, csvTemplate,
   [['Example', '42', 'NR']], [[false, true, false]]));

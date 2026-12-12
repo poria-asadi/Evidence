@@ -43,9 +43,9 @@ export default function AuthForm({ mode, returnTo }: { mode: 'sign-in' | 'sign-u
           ? { username, email, firstName, lastName, fieldOfStudy, educationLevel, password }
           : { identifier: username, password, rememberMe }),
       });
-      const result = await response.json() as { error?: string };
+      const result = await response.json() as { error?: string; awaitingCode?: boolean };
       if (!response.ok) throw new Error(result.error || 'Please try again.');
-      if (isSignUp && !awaitingCode) {
+      if (isSignUp && !awaitingCode && result.awaitingCode) {
         setAwaitingCode(true);
         setBusy(false);
         return;
@@ -103,7 +103,7 @@ export default function AuthForm({ mode, returnTo }: { mode: 'sign-in' | 'sign-u
               <div><label htmlFor="password" className="mb-2 block text-sm font-medium">Password</label><input id="password" data-error-target="auth-password" name="password" type="password" required minLength={isSignUp ? 12 : undefined} maxLength={128} autoComplete={isSignUp ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} className="h-11 w-full rounded-xl border bg-background px-3 outline-none focus-visible:ring-2 focus-visible:ring-primary" />{isSignUp && <p className="mt-1.5 text-xs text-muted-foreground">Use at least 12 characters. A long passphrase works well.</p>}</div>
               {isSignUp ? <div><label htmlFor="confirmation" className="mb-2 block text-sm font-medium">Confirm password</label><input id="confirmation" data-error-target="auth-confirmation" name="confirmation" type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} className="h-11 w-full rounded-xl border bg-background px-3 outline-none focus-visible:ring-2 focus-visible:ring-primary" /></div> : <div className="flex flex-wrap items-center justify-between gap-3 text-sm"><label className="flex cursor-pointer items-center gap-2"><input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} className="size-4 accent-primary" />Remember me</label><Link href="/forgot-password" className="font-semibold text-primary hover:underline">Forgot password?</Link></div>}
             </>}
-            <button type="submit" disabled={busy} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-60">{busy ? 'Please wait…' : awaitingCode ? 'Verify and create account' : isSignUp ? 'Send verification code' : 'Sign in'}<ArrowRight className="size-4" /></button>
+            <button type="submit" disabled={busy} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-60">{busy ? 'Please wait…' : awaitingCode ? 'Verify and create account' : isSignUp ? 'Create account' : 'Sign in'}<ArrowRight className="size-4" /></button>
             <p className="text-center text-sm text-muted-foreground">{isSignUp ? 'Already have an account?' : 'New to EvidenceFlow?'} <a href={alternative} className="font-semibold text-primary hover:underline">{isSignUp ? 'Sign in' : 'Create an account'}</a></p>
           </form>
         </div>

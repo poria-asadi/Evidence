@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 import { hasActiveAccess, requireApiUser } from '@/lib/current-user';
 import { claimDemoUse } from '@/lib/demo-access';
 import { analyzeExtractionSheet, extractArticle, extractionProviderReady, type ColumnPlan, type ExtractedCell } from '@/lib/extraction-ai';
-import { includedFullTexts } from '@/lib/extraction-data';
+import { fullTextsAwaitingDecision, includedFullTexts } from '@/lib/extraction-data';
 import { readPreparedFullText } from '@/lib/full-text-preparation';
 import { createExtractionWorkbook, readExtractionTemplate, type ExtractionTemplate } from '@/lib/extraction-sheet';
 import { EXTRACTION_PROVIDERS, EXTRACTION_PROVIDER_LABELS, isExtractionProvider, type ExtractionProvider } from '@/lib/extraction-providers';
@@ -35,8 +35,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   const { id } = await params;
   const review = await ownedReview(id, user.userId);
   if (!review) return Response.json({ error: 'Review not found.' }, { status: 404 });
-  const [template, articles, records] = await Promise.all([
+  const [template, articles, awaitingDecisionCount, records] = await Promise.all([
     getTemplate(id, user.userId), includedFullTexts(id, user.userId),
+    fullTextsAwaitingDecision(id, user.userId),
     env.DB.prepare(`SELECT reference_id AS referenceId, provider,
       template_updated_at AS templateUpdatedAt, values_json AS valuesJson,
       evidence_json AS evidenceJson FROM extraction_records WHERE review_id = ? AND provider = 'watson'`)
@@ -82,6 +83,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       updatedAt: template.updatedAt,
     } : null,
     includedCount: articles.length,
+    awaitingDecisionCount,
     providers,
     articles: articleStates,
   });

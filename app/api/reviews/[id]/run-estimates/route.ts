@@ -15,12 +15,6 @@ import {
 } from '@/lib/run-estimates';
 
 type TimingRow = { averageMs: number | null; samples: number };
-type PriceRow = {
-  operation: string;
-  model: string;
-  averageNanos: number;
-  samples: number;
-};
 
 export async function GET(
   _request: Request,
@@ -38,38 +32,17 @@ export async function GET(
   if (!review)
     return Response.json({ error: 'Review not found.' }, { status: 404 });
 
-  const [titleTiming, fullTextTiming, prices] = await Promise.all([
+  const [titleTiming, fullTextTiming] = await Promise.all([
     timing('screening_assessments', PROMPT_VERSION),
     timing('full_text_assessments', FULL_TEXT_PROMPT_VERSION),
-    env.DB.prepare(`SELECT operation, model, AVG(cost_usd_nanos) AS averageNanos,
-      COUNT(*) AS samples FROM ai_usage_events
-      WHERE cost_usd_nanos IS NOT NULL AND http_status BETWEEN 200 AND 299
-      GROUP BY operation, model`).all<PriceRow>(),
   ]);
 
   const primaryModels = PRIMARY_PROVIDER_IDS.map(modelForProvider).filter(
     (model): model is string => Boolean(model),
   );
-  const costFor = (operation: string, models: string[]) => {
-    if (!models.length) return { costUsdPerItem: null, costSamples: 0 };
-    const rows = models.map((model) =>
-      prices.results.find(
-        (row) => row.operation === operation && row.model === model,
-      ),
-    );
-    if (rows.some((row) => !row || Number(row.samples) < 1))
-      return { costUsdPerItem: null, costSamples: 0 };
-    return {
-      costUsdPerItem:
-        rows.reduce((total, row) => total + Number(row!.averageNanos), 0) /
-        1_000_000_000,
-      costSamples: Math.min(...rows.map((row) => Number(row!.samples))),
-    };
-  };
   const make = (
     stage: keyof RunBenchmarks,
     timingRow: TimingRow | null,
-    price: ReturnType<typeof costFor>,
   ): RunBenchmark => ({
     secondsPerItem:
       Number(timingRow?.samples) >= 3 && Number(timingRow?.averageMs) > 0
@@ -77,38 +50,20 @@ export async function GET(
         : PLANNING_SECONDS_PER_ITEM[stage],
     timeSamples:
       Number(timingRow?.samples) >= 3 ? Number(timingRow?.samples) : 0,
-    ...price,
   });
 
   const configuredPrimaryModels =
     primaryModels.length === PRIMARY_PROVIDER_IDS.length ? primaryModels : [];
   const matchesMeasuredModels = configuredPrimaryModels.join('|') ===
     'google/gemini-2.5-flash-lite|openai/gpt-6-luna|anthropic/claude-haiku-5.5';
-  const titleAbstract = make(
-    'titleAbstract',
-    titleTiming,
-    costFor('title_abstract', configuredPrimaryModels),
-  );
-  const fullText = make(
-    'fullText',
-    fullTextTiming,
-    costFor('full_text', configuredPrimaryModels),
-  );
-  const extraction = make(
-    'extraction',
-    null,
-    costFor('extraction', [...EXTRACTION_MODELS]),
-  );
-  const setup = costFor('extraction_plan', [EXTRACTION_MODELS[0]]);
-  extraction.setupCostUsd = setup.costUsdPerItem;
+  const titleAbstract = make('titleAbstract', titleTiming);
+  const fullText = make('fullText', fullTextTiming);
+  const extraction = make('extraction', null);
   if (matchesMeasuredModels) {
     for (const [stage, value] of [
       [titleAbstract, FIVE_PAPER_BENCHMARK.titleAbstract],
       [fullText, FIVE_PAPER_BENCHMARK.fullText],
     ] as const) {
-      stage.costUsdPerItem = value.costUsdPerItem;
-      stage.costSamples = 5;
-      stage.costBasis = 'five-paper-benchmark';
       if (!stage.timeSamples) {
         stage.secondsPerItem = value.secondsPerItem;
         stage.timeSamples = 5;
@@ -118,8 +73,6 @@ export async function GET(
   if (EXTRACTION_MODELS.join('|') === 'anthropic/claude-haiku-5.5|openai/gpt-6-luna') {
     Object.assign(extraction, FIVE_PAPER_BENCHMARK.extraction, {
       timeSamples: 5,
-      costSamples: 5,
-      costBasis: 'five-paper-benchmark' as const,
     });
   }
   const benchmarks: RunBenchmarks = { titleAbstract, fullText, extraction };

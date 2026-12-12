@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { requireApiUser } from '@/lib/current-user';
+import { ensureRecordSources, loadUploadSources } from '@/lib/duplicate-store';
 
 export async function GET(
   _request: Request,
@@ -16,15 +17,14 @@ export async function GET(
     .first();
   if (!review)
     return Response.json({ error: 'Review not found.' }, { status: 404 });
+  await ensureRecordSources(id);
   const uploads = await env.DB.prepare(`SELECT id, file_name AS fileName,
-    CASE WHEN source_database != 'Unknown' THEN source_database
-      WHEN lower(file_name) LIKE '%.nbib' OR lower(file_name) LIKE '%pubmed%' THEN 'PubMed'
-      WHEN lower(file_name) LIKE '%scopus%' THEN 'Scopus'
-      ELSE source_database END AS sourceDatabase,
+    source_database AS sourceDatabase,
     size, record_count AS recordCount, status, created_at AS createdAt
     FROM uploads WHERE review_id = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 30`)
     .bind(id, user.userId)
-    .all();
+    .all<Record<string, unknown> & { id: string }>();
+  const sources = await loadUploadSources(id);
   const summary = await env.DB.prepare(`SELECT
     (SELECT COUNT(*) FROM uploads WHERE review_id = ? AND owner_id = ?) AS fileCount,
     (SELECT COALESCE(SUM(record_count), 0) FROM uploads WHERE review_id = ? AND owner_id = ?) AS totalRecords,
@@ -33,5 +33,8 @@ export async function GET(
         AND d.right_reference_id = r.id AND d.status = 'confirmed_duplicate')) AS uniqueRecords`)
     .bind(id, user.userId, id, user.userId, id)
     .first();
-  return Response.json({ uploads: uploads.results, summary });
+  return Response.json({ 
+    uploads: uploads.results.map((item) => ({ ...item, sources: sources.get(item.id) ?? [] })),
+    summary,
+  });
 }

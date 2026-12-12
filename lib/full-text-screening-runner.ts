@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import { fullTextActiveSql } from '@/lib/screening-inclusion';
 import { UsageLedgerError } from '@/lib/openrouter-usage';
 import { claimDemoUse } from '@/lib/demo-access';
 import { normalizedPdfText } from '@/lib/searchable-pdf';
@@ -99,7 +100,8 @@ export async function runFullTextAssessment({
     await env.DB.prepare(`SELECT r.id, r.title, f.file_name AS fileName, f.r2_key AS r2Key,
       f.content_type AS contentType
       FROM "references" r JOIN full_text_files f ON f.review_id = r.review_id AND f.reference_id = r.id
-      WHERE r.id = ? AND r.review_id = ? AND f.owner_id = ? AND f.status = 'uploaded'`)
+      WHERE r.id = ? AND r.review_id = ? AND f.owner_id = ? AND f.status = 'uploaded'
+      AND ${fullTextActiveSql('f.review_id', 'f.reference_id')}`)
       .bind(referenceId, reviewId, userId)
       .first<{
         id: string;
@@ -111,7 +113,7 @@ export async function runFullTextAssessment({
   if (!article)
     throw new FullTextScreeningError(
       404,
-      'Add or retrieve the article full text before running screening.',
+      'Add or retrieve the article full text before running screening. Articles no longer included at title/abstract are not screened.',
     );
   let extractedText: string;
   try {
